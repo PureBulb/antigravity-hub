@@ -1,0 +1,14 @@
+{
+  "name": "antigravity-hub",
+  "displayName": "插件聚合中枢 (Hub)",
+  "description": "一体化侧边栏中枢：聚合 Token 实时监控、Billion-Context 压缩控制、界面汉化与背景壁纸于单个极轻量窗口，深度释放内存占用。",
+  "version": "1.0.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开插件聚合中枢",
+    "切换到 Token 实时监控",
+    "切换到背景壁纸设置",
+    "切换到界面汉化面板",
+    "查看上下文压缩控制台"
+  ]
+}
