@@ -868,7 +868,10 @@ const app = new SidecarApp();
 const readLocal = (name) => readFileSync(join(HERE, name), 'utf8');
 
 app.page('/', () => readLocal('index.html'));
-app.page('/app.js', () => readLocal('app.js'));
+app.api('/app.js', () => new Response(readLocal('app.js'), {
+  contentType: 'application/javascript',
+  headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' },
+}), 'GET');
 app.api('/styles.css', () => new Response(readLocal('styles.css'), { contentType: 'text/css' }), 'GET');
 
 // --- Token APIs ---
