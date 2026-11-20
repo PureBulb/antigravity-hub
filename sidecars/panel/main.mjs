@@ -453,14 +453,22 @@ function buildWpRendererScript(payload) {
         --sidebar-secondary: color-mix(in srgb, var(--bgwp-orig-sidebar-secondary, #222222) \${Math.min(sidebarTintPct + 14, 55)}%, transparent) !important;
         --sidebar-muted: color-mix(in srgb, var(--bgwp-orig-sidebar-muted, #1a1a1a) \${sidebarTintPct}%, transparent) !important;
         --card: color-mix(in srgb, var(--bgwp-orig-card, #181818) \${cardTintPct}%, transparent) !important;
+        --shell: transparent !important;
+        --shell-canvas: transparent !important;
       }
 
       html[\${ROOT_ATTR}="true"] body,
       html[\${ROOT_ATTR}="true"] #root,
-      html[\${ROOT_ATTR}="true"] #root > div {
+      html[\${ROOT_ATTR}="true"] #root > div,
+      html[\${ROOT_ATTR}="true"] .agy-shell,
+      html[\${ROOT_ATTR}="true"] .agy-inset-shell,
+      html[\${ROOT_ATTR}="true"] body[data-agy-theme] .agy-shell,
+      html[\${ROOT_ATTR}="true"] body[data-agy-theme] .agy-inset-shell {
         position: relative !important;
         z-index: 1 !important;
         background-color: transparent !important;
+        --shell: transparent !important;
+        --shell-canvas: transparent !important;
       }
 
       /* Prevent nested .bg-sidebar elements (project headers/buttons) from stacking dark blocks */
@@ -597,11 +605,7 @@ setInterval(runCdpInjectionLoop, 3000);
 setTimeout(runCdpInjectionLoop, 800);
 
 // ==================== 4. TOKEN MONITOR ENGINE ====================
-let fileStatCache = {
-  mtimeMs: 0,
-  path: null,
-  cachedResult: null,
-};
+const fileStatCache = new Map();
 
 function findTranscriptFile(convId) {
   if (convId) {
@@ -887,21 +891,21 @@ app.api('/api/stats', (query) => {
 
   try {
     const stat = statSync(transcriptPath);
-    if (fileStatCache.path === transcriptPath && fileStatCache.mtimeMs === stat.mtimeMs && fileStatCache.cachedResult) {
-      if (fileStatCache.cachedResult.summary?.cost?.modelKey !== modelKey) {
-        const sum = fileStatCache.cachedResult.summary;
+    const cached = fileStatCache.get(transcriptPath);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.result) {
+      if (cached.result.summary?.cost?.modelKey !== modelKey) {
+        const sum = cached.result.summary;
         sum.cost = calculateCost(sum.totalInput, sum.totalCache, sum.totalOutput, modelKey);
       }
-      return fileStatCache.cachedResult;
+      return cached.result;
     }
 
     const raw = readFileSync(transcriptPath, 'utf8');
     const result = parseTranscriptData(raw, modelKey);
-    fileStatCache = {
+    fileStatCache.set(transcriptPath, {
       mtimeMs: stat.mtimeMs,
-      path: transcriptPath,
-      cachedResult: result,
-    };
+      result: result,
+    });
     return result;
   } catch (err) {
     return { connected: false, error: err.message };

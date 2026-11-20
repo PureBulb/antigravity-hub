@@ -14,6 +14,31 @@ function formatK(num) {
   return String(num);
 }
 
+function formatLocalTime(isoStr) {
+  if (!isoStr) return '';
+  try {
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return String(isoStr).slice(11, 19);
+    return d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  } catch (_) {
+    return String(isoStr).slice(11, 19);
+  }
+}
+
+function formatLocalDateTime(isoStr) {
+  if (!isoStr) return '';
+  try {
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return String(isoStr);
+    const M = String(d.getMonth() + 1).padStart(2, '0');
+    const D = String(d.getDate()).padStart(2, '0');
+    const t = d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    return `${M}-${D} ${t}`;
+  } catch (_) {
+    return String(isoStr);
+  }
+}
+
 // ==================== 1. APP SWITCHING ====================
 const appTabs = document.querySelectorAll('.app-tab');
 const appViews = document.querySelectorAll('.app-view');
@@ -67,7 +92,11 @@ document.getElementById('model-select')?.addEventListener('change', (e) => {
 
 async function fetchTokenStats() {
   try {
-    const res = await apiFetch(`/api/stats?model=${currentModel}`);
+    const urlParams = new URLSearchParams(window.location.search);
+    const convId = urlParams.get('conversationId') || '';
+    const query = new URLSearchParams({ model: currentModel });
+    if (convId) query.set('conversationId', convId);
+    const res = await apiFetch(`/api/stats?${query.toString()}`);
     const data = await res.json();
     if (!data.connected || !data.summary) return;
 
@@ -161,7 +190,7 @@ async function fetchTokenStats() {
           tContainer.innerHTML = '<div class="text-center py-6 text-slate-500 text-xs font-mono">暂无轮次记录</div>';
         } else {
           tContainer.innerHTML = data.turns.slice(0, 50).map((t) => {
-            const timeStr = t.time ? t.time.slice(11, 19) : '';
+            const timeStr = formatLocalTime(t.time);
             return `
               <div class="p-2 rounded bg-slate-900 border border-slate-800 flex items-center justify-between text-xs font-mono">
                 <div class="flex items-center gap-2">
@@ -302,7 +331,7 @@ function renderTrendChart(trends) {
       const compHtml = p.t.hasCompression
         ? `<div class="text-emerald-400 font-semibold mt-1 flex items-center gap-1">📦 触发上下文压缩 ${p.t.dropAmount ? `(释放 -${formatK(p.t.dropAmount)})` : ''}</div>`
         : '';
-      const timeStr = p.t.time ? p.t.time.slice(11, 19) : '';
+      const timeStr = formatLocalDateTime(p.t.time);
       tip.innerHTML = `
         <div class="flex items-center justify-between gap-3 text-slate-400 border-b border-slate-800 pb-1 mb-1">
           <span class="text-indigo-400 font-bold">步数 #${p.t.step}</span>
