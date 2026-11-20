@@ -71,6 +71,7 @@ svg.w-3\.5, svg[width="14"] {
 }
 
 /* Flexbox & Layout Utilities */
+.hidden { display: none !important; }
 .flex { display: flex; }
 .inline-flex { display: inline-flex; }
 .flex-col { flex-direction: column; }

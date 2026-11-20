@@ -267,6 +267,18 @@ window.deleteZhWord = async (en) => {
 };
 
 // ==================== 5. BG-WALLPAPER MODULE ====================
+let wpSliderTimer = null;
+function saveWpSlider(patch) {
+  clearTimeout(wpSliderTimer);
+  wpSliderTimer = setTimeout(() => {
+    apiFetch('/api/wallpaper/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+  }, 100);
+}
+
 async function fetchWpSettings() {
   try {
     const res = await apiFetch('/api/wallpaper/settings');
@@ -282,6 +294,26 @@ async function fetchWpSettings() {
     document.querySelectorAll('.wp-preset-btn').forEach((btn) => {
       btn.classList.toggle('active', s.mode === 'preset' && btn.dataset.preset === s.presetId);
     });
+
+    const statusEl = document.getElementById('wp-uploaded-status');
+    const useUploadedBtn = document.getElementById('wp-btn-use-uploaded');
+    if (s.hasUploaded) {
+      if (useUploadedBtn) {
+        useUploadedBtn.classList.remove('hidden');
+        useUploadedBtn.classList.toggle('bg-indigo-600', s.mode === 'uploaded');
+        useUploadedBtn.classList.toggle('text-white', s.mode === 'uploaded');
+      }
+      if (statusEl) {
+        statusEl.textContent = s.mode === 'uploaded' ? `✓ 当前正在使用已上传壁纸 (${s.uploadedFile})` : `已保存本地壁纸: ${s.uploadedFile}`;
+        statusEl.className = s.mode === 'uploaded' ? 'text-[11px] text-emerald-400 font-medium' : 'text-[11px] text-slate-400';
+      }
+    } else {
+      if (useUploadedBtn) useUploadedBtn.classList.add('hidden');
+      if (statusEl) {
+        statusEl.textContent = '支持 PNG / JPG / WEBP / GIF（最大 25MB）';
+        statusEl.className = 'text-[11px] text-slate-400';
+      }
+    }
   } catch (_) {}
 }
 
@@ -302,51 +334,46 @@ document.querySelectorAll('.wp-preset-btn').forEach((btn) => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'preset', presetId: btn.dataset.preset }),
     });
+    fetchWpSettings();
   });
+});
+
+document.getElementById('wp-btn-use-uploaded')?.addEventListener('click', async () => {
+  document.querySelectorAll('.wp-preset-btn').forEach((b) => b.classList.remove('active'));
+  await apiFetch('/api/wallpaper/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'uploaded' }),
+  });
+  fetchWpSettings();
 });
 
 document.getElementById('wp-range-opacity')?.addEventListener('input', (e) => {
   document.getElementById('wp-val-opacity').textContent = `${e.target.value}%`;
-});
-document.getElementById('wp-range-opacity')?.addEventListener('change', async (e) => {
-  await apiFetch('/api/wallpaper/save', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ opacity: Number(e.target.value) / 100 }),
-  });
+  saveWpSlider({ opacity: Number(e.target.value) / 100 });
 });
 
 document.getElementById('wp-range-blur')?.addEventListener('input', (e) => {
   document.getElementById('wp-val-blur').textContent = `${e.target.value}px`;
-});
-document.getElementById('wp-range-blur')?.addEventListener('change', async (e) => {
-  await apiFetch('/api/wallpaper/save', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ blur: Number(e.target.value) }),
-  });
+  saveWpSlider({ blur: Number(e.target.value) });
 });
 
 document.getElementById('wp-range-surface')?.addEventListener('input', (e) => {
   document.getElementById('wp-val-surface').textContent = `${e.target.value}%`;
-});
-document.getElementById('wp-range-surface')?.addEventListener('change', async (e) => {
-  await apiFetch('/api/wallpaper/save', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ surfaceOpacity: Number(e.target.value) }),
-  });
+  saveWpSlider({ surfaceOpacity: Number(e.target.value) });
 });
 
 document.getElementById('wp-file-input')?.addEventListener('change', (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
   const reader = new FileReader();
+  const statusEl = document.getElementById('wp-uploaded-status');
+  if (statusEl) statusEl.textContent = '正在上传并应用壁纸...';
   reader.onload = async () => {
     await apiFetch('/api/wallpaper/upload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filename: file.name, data: reader.result }),
+      body: JSON.stringify({ filename: file.name, dataUrl: reader.result }),
     });
     fetchWpSettings();
   };

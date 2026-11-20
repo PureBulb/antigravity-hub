@@ -104,6 +104,30 @@ const WP_PRESETS = {
   forest: 'radial-gradient(ellipse at 20% 25%, rgba(52,211,153,0.52) 0%, transparent 50%), radial-gradient(ellipse at 80% 80%, rgba(6,182,212,0.48) 0%, transparent 50%), linear-gradient(140deg, #071917 0%, #0f2922 50%, #0a1419 100%)',
 };
 
+const WP_MIME_MAP = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
+};
+
+function wpFileToDataUrl(filePath) {
+  try {
+    if (!filePath || !existsSync(filePath)) return null;
+    const ext = extname(filePath).toLowerCase();
+    const mime = WP_MIME_MAP[ext] || 'image/png';
+    const buf = readFileSync(filePath);
+    if (buf.length > 25 * 1024 * 1024) return null;
+    return `data:${mime};base64,${buf.toString('base64')}`;
+  } catch (_) {
+    return null;
+  }
+}
+
 function loadWpSettings() {
   try {
     if (existsSync(WP_SETTINGS_FILE)) {
@@ -299,114 +323,231 @@ function buildZhScript(payload) {
 `;
 }
 
-function buildWpScript(cfg) {
-  let bgValue = 'none';
-  if (cfg.enabled) {
-    if (cfg.mode === 'preset') {
-      bgValue = WP_PRESETS[cfg.presetId] || WP_PRESETS.aurora;
-    } else if (cfg.mode === 'custom') {
-      if (cfg.uploadedFile && existsSync(join(WP_DATA_DIR, cfg.uploadedFile))) {
-        const ext = extname(cfg.uploadedFile).toLowerCase();
-        const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-        const b64 = readFileSync(join(WP_DATA_DIR, cfg.uploadedFile)).toString('base64');
-        bgValue = `url('data:${mime};base64,${b64}')`;
-      } else if (cfg.imagePath && existsSync(cfg.imagePath)) {
-        const ext = extname(cfg.imagePath).toLowerCase();
-        const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-        const b64 = readFileSync(cfg.imagePath).toString('base64');
-        bgValue = `url('data:${mime};base64,${b64}')`;
-      }
-    }
+function buildWpPayload(forceDisable = false) {
+  const s = loadWpSettings();
+  const active = !forceDisable && s.enabled !== false;
+  let bgCssValue = WP_PRESETS[s.presetId] || WP_PRESETS.aurora;
+
+  if ((s.mode === 'uploaded' || s.mode === 'custom') && s.uploadedFile) {
+    const dataUrl = wpFileToDataUrl(join(WP_DATA_DIR, s.uploadedFile));
+    if (dataUrl) bgCssValue = `url("${dataUrl}")`;
+  } else if (s.mode === 'file' && s.imagePath) {
+    const resolved = s.imagePath.startsWith('~')
+      ? join(os.homedir(), s.imagePath.slice(1))
+      : s.imagePath;
+    const dataUrl = wpFileToDataUrl(resolved);
+    if (dataUrl) bgCssValue = `url("${dataUrl}")`;
   }
 
-  const payload = {
-    enabled: !!cfg.enabled,
-    bgValue,
-    opacity: Number(cfg.opacity) || 0.65,
-    blur: Number(cfg.blur) || 4,
-    surfaceOpacity: Number(cfg.surfaceOpacity) || 62,
-    fit: cfg.fit || 'cover',
+  return {
+    active,
+    bgCssValue,
+    opacity: Math.min(Math.max(Number(s.opacity) || 0.65, 0.05), 1),
+    blur: Math.min(Math.max(Number(s.blur) || 0, 0), 40),
+    surfaceOpacity: Math.min(Math.max(Number(s.surfaceOpacity) || 62, 15), 95),
+    fit: s.fit === 'contain' ? 'contain' : 'cover',
   };
+}
 
+function buildWpRendererScript(payload) {
+  const jsonPayload = JSON.stringify(payload);
   return `
-(function applyAgyWallpaper(cfg) {
+(function applyAgyBgWallpaper(cfg) {
   try {
-    const STYLE_ID = 'ag-bg-wallpaper-style';
-    const LAYER_ID = 'ag-bg-wallpaper-layer';
-    const SCRIM_ID = 'ag-bg-wallpaper-scrim';
-    const ROOT_ATTR = 'data-ag-wallpaper-active';
+    const STYLE_ID = 'agy-bg-wallpaper-style';
+    const LAYER_ID = 'agy-bg-wallpaper-layer';
+    const SCRIM_ID = 'agy-bg-wallpaper-scrim';
+    const ROOT_ATTR = 'data-agy-bgwp-active';
 
-    if (!cfg.enabled || cfg.bgValue === 'none') {
+    function removeWallpaper() {
       document.documentElement.removeAttribute(ROOT_ATTR);
-      const s = document.getElementById(STYLE_ID); if (s) s.remove();
-      const l = document.getElementById(LAYER_ID); if (l) l.remove();
-      const sc = document.getElementById(SCRIM_ID); if (sc) sc.remove();
-      return { ok: true, active: false };
+      for (const id of [STYLE_ID, LAYER_ID, SCRIM_ID]) {
+        const el = document.getElementById(id);
+        if (el) el.remove();
+      }
     }
 
-    document.documentElement.setAttribute(ROOT_ATTR, 'true');
+    if (!cfg || !cfg.active) {
+      removeWallpaper();
+      return 'removed';
+    }
+
+    function captureOriginalTokens() {
+      const wasActive = document.documentElement.hasAttribute(ROOT_ATTR);
+      if (wasActive) document.documentElement.removeAttribute(ROOT_ATTR);
+      const cs = getComputedStyle(document.documentElement);
+      const tokens = ['background', 'content', 'sidebar', 'card', 'secondary', 'muted', 'sidebar-secondary', 'sidebar-muted'];
+      for (const t of tokens) {
+        const val = cs.getPropertyValue('--' + t).trim();
+        if (val && !val.includes('transparent')) {
+          document.documentElement.style.setProperty('--bgwp-orig-' + t, val);
+        }
+      }
+      if (wasActive) document.documentElement.setAttribute(ROOT_ATTR, 'true');
+    }
+
+    if (!window.__AGY_BGWP_THEME_WATCHER__) {
+      captureOriginalTokens();
+      let timer = null;
+      const obs = new MutationObserver(() => {
+        clearTimeout(timer);
+        timer = setTimeout(captureOriginalTokens, 80);
+      });
+      obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] });
+      window.__AGY_BGWP_THEME_WATCHER__ = obs;
+    } else if (!document.documentElement.style.getPropertyValue('--bgwp-orig-background')) {
+      captureOriginalTokens();
+    }
 
     let layer = document.getElementById(LAYER_ID);
     if (!layer) {
       layer = document.createElement('div');
       layer.id = LAYER_ID;
-      document.body.prepend(layer);
+      document.documentElement.prepend(layer);
     }
-    layer.style.cssText = \`
-      position: fixed !important;
-      inset: 0 !important;
-      z-index: -2 !important;
-      pointer-events: none !important;
-      background: \${cfg.bgValue} !important;
-      background-size: \${cfg.fit} !important;
-      background-position: center center !important;
-      background-repeat: no-repeat !important;
-      opacity: \${cfg.opacity} !important;
-      filter: blur(\${cfg.blur}px) !important;
-      transform: scale(\${cfg.blur > 0 ? 1.05 : 1}) !important;
-      transition: opacity 0.3s ease, filter 0.3s ease !important;
-    \`;
 
     let scrim = document.getElementById(SCRIM_ID);
     if (!scrim) {
       scrim = document.createElement('div');
       scrim.id = SCRIM_ID;
-      document.body.prepend(scrim);
+      layer.insertAdjacentElement('afterend', scrim);
     }
-    const scrimPct = Math.round(100 - cfg.surfaceOpacity);
-    scrim.style.cssText = \`
-      position: fixed !important;
-      inset: 0 !important;
-      z-index: -1 !important;
-      pointer-events: none !important;
-      background-color: rgba(16, 16, 20, \${scrimPct / 100}) !important;
-      transition: background-color 0.2s ease !important;
-    \`;
 
-    let style = document.getElementById(STYLE_ID);
-    if (!style) {
-      style = document.createElement('style');
-      style.id = STYLE_ID;
-      document.head.appendChild(style);
-    }
-    style.textContent = \`
+    const scrimPct = Math.max(cfg.surfaceOpacity - 22, 0);
+    const sidebarTintPct = Math.min(Math.max(Math.round(cfg.surfaceOpacity * 0.28), 8), 42);
+    const cardTintPct = Math.min(Math.max(Math.round(cfg.surfaceOpacity * 0.62), 25), 76);
+    const popoverTintPct = Math.min(Math.max(cfg.surfaceOpacity + 18, 78), 94);
+    const blurPx = cfg.blur;
+    const scale = blurPx > 0 ? (1 + blurPx * 0.004).toFixed(3) : '1';
+
+    const css = \`
+      #\${LAYER_ID} {
+        position: fixed !important;
+        inset: 0 !important;
+        z-index: 0 !important;
+        pointer-events: none !important;
+        background-image: \${cfg.bgCssValue} !important;
+        background-size: \${cfg.fit} !important;
+        background-position: center center !important;
+        background-repeat: no-repeat !important;
+        opacity: \${cfg.opacity} !important;
+        filter: blur(\${blurPx}px) !important;
+        transform: scale(\${scale}) !important;
+        transition: opacity 0.25s ease, filter 0.25s ease !important;
+      }
+
+      #\${SCRIM_ID} {
+        position: fixed !important;
+        inset: 0 !important;
+        z-index: 0 !important;
+        pointer-events: none !important;
+        background-color: color-mix(in srgb, var(--bgwp-orig-background, #101010) \${scrimPct}%, transparent) !important;
+        transition: background-color 0.2s ease !important;
+      }
+
+      html[\${ROOT_ATTR}="true"] {
+        background-color: var(--bgwp-orig-background, #101010) !important;
+        --background: color-mix(in srgb, var(--bgwp-orig-background, #101010) 14%, transparent) !important;
+        --content: color-mix(in srgb, var(--bgwp-orig-content, var(--bgwp-orig-background, #101010)) 12%, transparent) !important;
+        --sidebar: color-mix(in srgb, var(--bgwp-orig-sidebar, #161616) \${sidebarTintPct}%, transparent) !important;
+        --sidebar-secondary: color-mix(in srgb, var(--bgwp-orig-sidebar-secondary, #222222) \${Math.min(sidebarTintPct + 14, 55)}%, transparent) !important;
+        --sidebar-muted: color-mix(in srgb, var(--bgwp-orig-sidebar-muted, #1a1a1a) \${sidebarTintPct}%, transparent) !important;
+        --card: color-mix(in srgb, var(--bgwp-orig-card, #181818) \${cardTintPct}%, transparent) !important;
+      }
+
       html[\${ROOT_ATTR}="true"] body,
       html[\${ROOT_ATTR}="true"] #root,
       html[\${ROOT_ATTR}="true"] #root > div {
+        position: relative !important;
+        z-index: 1 !important;
         background-color: transparent !important;
       }
+
+      /* Prevent nested .bg-sidebar elements (project headers/buttons) from stacking dark blocks */
       html[\${ROOT_ATTR}="true"] .bg-sidebar .bg-sidebar {
         background-color: transparent !important;
       }
+
       html[\${ROOT_ATTR}="true"] iframe {
         background-color: transparent !important;
       }
+
+      /* Keep popups, menus & dialogs crisp and easy to read */
+      html[\${ROOT_ATTR}="true"] [role="menu"],
+      html[\${ROOT_ATTR}="true"] [role="dialog"],
+      html[\${ROOT_ATTR}="true"] [role="listbox"],
+      html[\${ROOT_ATTR}="true"] [data-radix-popper-content-wrapper] > div {
+        background-color: color-mix(in srgb, var(--bgwp-orig-card, #1c1c22) \${popoverTintPct}%, transparent) !important;
+        backdrop-filter: blur(16px) !important;
+      }
     \`;
-    return { ok: true, active: true };
+
+    let styleEl = document.getElementById(STYLE_ID);
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = STYLE_ID;
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = css;
+    document.documentElement.setAttribute(ROOT_ATTR, 'true');
+    return 'applied';
   } catch (e) {
-    return { ok: false, error: e.message };
+    return 'error:' + (e && e.message ? e.message : String(e));
   }
-})(${JSON.stringify(payload)});
+})(${jsonPayload});
+`;
+}
+
+function buildWpIframeGlassScript(payload) {
+  const jsonPayload = JSON.stringify({
+    active: payload.active,
+    surfaceOpacity: payload.surfaceOpacity,
+    colorScheme: payload.colorScheme || 'dark',
+  });
+  return `
+(function applyAgyBgWallpaperIframe(cfg) {
+  try {
+    const STYLE_ID = 'agy-bg-wallpaper-iframe-style';
+    const existing = document.getElementById(STYLE_ID);
+    if (!cfg || !cfg.active) {
+      if (existing) existing.remove();
+      return 'removed';
+    }
+    const panelTint = Math.min(Math.max(Math.round(cfg.surfaceOpacity * 0.28), 8), 42);
+    const cardTint = Math.min(Math.max(Math.round(cfg.surfaceOpacity * 0.72), 38), 82);
+    const baseColor = cfg.colorScheme === 'light' ? '#ffffff' : '#101016';
+    const cardColor = cfg.colorScheme === 'light' ? '#f8fafc' : '#181822';
+    const css = \`
+      :root, html {
+        color-scheme: \${cfg.colorScheme} !important;
+        background: transparent !important;
+        min-height: 100% !important;
+      }
+      body {
+        background: color-mix(in srgb, \${baseColor} \${panelTint}%, transparent) !important;
+        min-height: 100vh !important;
+      }
+      .card {
+        background: color-mix(in srgb, \${cardColor} \${cardTint}%, transparent) !important;
+        backdrop-filter: blur(12px) !important;
+        border-color: color-mix(in srgb, var(--border, #3c3c4e) 65%, transparent) !important;
+      }
+      .dropzone, .preset-btn, .preview-box, .dict-item, input[type="text"], .select-box {
+        background: color-mix(in srgb, \${baseColor} \${Math.min(cardTint + 10, 88)}%, transparent) !important;
+      }
+    \`;
+    let styleEl = existing;
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = STYLE_ID;
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = css;
+    return 'applied-iframe:' + cfg.colorScheme;
+  } catch (_) {
+    return 'err';
+  }
+})(${jsonPayload});
 `;
 }
 
@@ -414,9 +555,10 @@ async function runCdpInjectionLoop() {
   const port = getDevToolsPort();
   if (!port) return;
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/json/list`);
-    const pages = await res.json();
-    const targets = pages.filter((p) => p.type === 'page' && !p.url.includes('sidecar'));
+    const res = await fetch(`http://127.0.0.1:${port}/json`);
+    const targets = await res.json();
+    const pages = targets.filter((p) => p.type === 'page' && p.webSocketDebuggerUrl && !String(p.url || '').startsWith('devtools://'));
+    const pluginIframes = targets.filter((p) => p.type === 'iframe' && p.webSocketDebuggerUrl && String(p.url || '').startsWith('plugin://'));
 
     const zhSettings = loadZhSettings();
     const zhDict = loadZhDict();
@@ -426,14 +568,25 @@ async function runCdpInjectionLoop() {
     };
     const zhScript = zhSettings.enabled ? buildZhScript(zhPayload) : null;
 
-    const wpSettings = loadWpSettings();
-    const wpScript = buildWpScript(wpSettings);
+    const wpPayload = buildWpPayload();
+    const wpPageScript = buildWpRendererScript(wpPayload);
 
-    for (const target of targets) {
-      if (!target.webSocketDebuggerUrl) continue;
+    let detectedColorScheme = 'dark';
+    for (const page of pages) {
+      if (!page.webSocketDebuggerUrl) continue;
       try {
-        if (zhScript) await cdpEval(target.webSocketDebuggerUrl, zhScript, 2000);
-        await cdpEval(target.webSocketDebuggerUrl, wpScript, 2000);
+        const cs = await cdpEval(page.webSocketDebuggerUrl, 'getComputedStyle(document.documentElement).colorScheme', 1500).catch(() => null);
+        if (cs === 'light' || cs === 'dark') detectedColorScheme = cs;
+        if (zhScript) await cdpEval(page.webSocketDebuggerUrl, zhScript, 2000).catch(() => {});
+        await cdpEval(page.webSocketDebuggerUrl, wpPageScript, 2000).catch(() => {});
+      } catch (_) {}
+    }
+
+    const wpIframeScript = buildWpIframeGlassScript({ ...wpPayload, colorScheme: detectedColorScheme });
+    for (const ifr of pluginIframes) {
+      if (!ifr.webSocketDebuggerUrl) continue;
+      try {
+        await cdpEval(ifr.webSocketDebuggerUrl, wpIframeScript, 1500).catch(() => {});
       } catch (_) {}
     }
   } catch (_) {}
@@ -441,7 +594,7 @@ async function runCdpInjectionLoop() {
 
 // Run CDP injection loop every 3 seconds
 setInterval(runCdpInjectionLoop, 3000);
-setTimeout(runCdpInjectionLoop, 1000);
+setTimeout(runCdpInjectionLoop, 800);
 
 // ==================== 4. TOKEN MONITOR ENGINE ====================
 let fileStatCache = {
@@ -799,34 +952,50 @@ app.api('/api/zh/custom-dict/delete', (body) => {
 // --- Background Wallpaper APIs ---
 app.api('/api/wallpaper/settings', () => {
   const s = loadWpSettings();
-  return { ...s, presets: WP_PRESETS };
+  const hasUploaded = !!(s.uploadedFile && existsSync(join(WP_DATA_DIR, s.uploadedFile)));
+  return { ...s, hasUploaded, presets: WP_PRESETS };
 }, 'GET');
 
-app.api('/api/wallpaper/save', (body) => {
+app.api('/api/wallpaper/save', async (body) => {
   if (!body) return { ok: false };
   const cur = loadWpSettings();
   const next = { ...cur, ...body };
   saveWpSettings(next);
-  runCdpInjectionLoop();
+  await runCdpInjectionLoop();
   return { ok: true, settings: next };
 }, 'POST');
 
-app.api('/api/wallpaper/upload', (body) => {
-  if (!body || !body.data || !body.filename) return { ok: false, error: '无效的图片数据' };
+app.api('/api/wallpaper/upload', async (body) => {
+  const dataUrl = String(body?.dataUrl || body?.data || '');
+  const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!match) return { ok: false, error: '无效的图片格式' };
   try {
-    const ext = extname(body.filename) || '.jpg';
-    const targetName = `custom_wallpaper${ext}`;
+    const mime = match[1].toLowerCase();
+    const buf = Buffer.from(match[2], 'base64');
+    if (buf.length > 25 * 1024 * 1024) return { ok: false, error: '图片体积不能超过 25MB' };
+
+    const extMap = {
+      'image/png': '.png',
+      'image/jpeg': '.jpg',
+      'image/webp': '.webp',
+      'image/gif': '.gif',
+      'image/svg+xml': '.svg',
+      'image/avif': '.avif',
+    };
+    const ext = extMap[mime] || extname(String(body.filename || '')) || '.png';
+    const targetName = `wallpaper${ext}`;
     const targetPath = join(WP_DATA_DIR, targetName);
+
     mkdirSync(WP_DATA_DIR, { recursive: true });
-    const b64Data = body.data.replace(/^data:image\/[a-z]+;base64,/, '');
-    writeFileSync(targetPath, Buffer.from(b64Data, 'base64'));
+    writeFileSync(targetPath, buf);
 
     const s = loadWpSettings();
-    s.mode = 'custom';
+    s.enabled = true;
+    s.mode = 'uploaded';
     s.uploadedFile = targetName;
     saveWpSettings(s);
-    runCdpInjectionLoop();
-    return { ok: true, filename: targetName };
+    await runCdpInjectionLoop();
+    return { ok: true, filename: targetName, settings: s };
   } catch (err) {
     return { ok: false, error: err.message };
   }
