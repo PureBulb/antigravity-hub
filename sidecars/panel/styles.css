@@ -99,7 +99,14 @@ svg.w-3\.5, svg[width="14"] {
 .w-2 { width: 8px; }
 .h-2 { height: 8px; }
 .h-44 { height: 176px; }
+.h-48 { height: 192px; }
+.pointer-events-none { pointer-events: none !important; }
+.z-10 { z-index: 10; }
+.z-20 { z-index: 20; }
+.backdrop-blur-md { backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+.cursor-crosshair { cursor: crosshair; }
 .overflow-hidden { overflow: hidden; }
+.overflow-visible { overflow: visible; }
 .overflow-y-auto { overflow-y: auto; }
 .overflow-x-auto { overflow-x: auto; }
 .select-none { user-select: none; }

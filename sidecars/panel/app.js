@@ -38,6 +38,7 @@ document.getElementById('btn-reload')?.addEventListener('click', () => window.lo
 // ==================== 2. TOKEN MONITOR MODULE ====================
 let currentModel = 'gemini-4-neon';
 let tokenSubtab = 'overview';
+let cachedTrends = null;
 
 const subtabs = document.querySelectorAll('.token-subtab');
 const subpanes = document.querySelectorAll('.token-pane');
@@ -47,7 +48,16 @@ subtabs.forEach((st) => {
     tokenSubtab = st.dataset.sub;
     subtabs.forEach((t) => t.classList.toggle('active', t.dataset.sub === tokenSubtab));
     subpanes.forEach((p) => p.classList.toggle('active', p.id === `token-sub-${tokenSubtab}`));
+    if (tokenSubtab === 'trends' && cachedTrends) {
+      setTimeout(() => renderTrendChart(cachedTrends), 10);
+    }
   });
+});
+
+window.addEventListener('resize', () => {
+  if (tokenSubtab === 'trends' && cachedTrends) {
+    renderTrendChart(cachedTrends);
+  }
 });
 
 document.getElementById('model-select')?.addEventListener('change', (e) => {
@@ -99,6 +109,7 @@ async function fetchTokenStats() {
 
     // Trends Chart
     if (data.trends && data.trends.length > 0) {
+      cachedTrends = data.trends;
       renderTrendChart(data.trends);
     }
 
@@ -170,27 +181,157 @@ async function fetchTokenStats() {
 
 function renderTrendChart(trends) {
   const container = document.getElementById('chart-container');
-  const maxVal = Math.max(...trends.map((t) => t.context), 1);
-  const w = container.clientWidth || 300;
-  const h = container.clientHeight || 160;
+  if (!container) return;
 
-  const stepW = Math.max(4, Math.floor((w - 20) / trends.length));
-  let svg = `<svg width="100%" height="100%" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">`;
+  if (!trends || trends.length === 0) {
+    container.innerHTML = '<div class="flex items-center justify-center h-full text-slate-500 text-xs font-mono">暂无趋势记录</div>';
+    return;
+  }
 
-  // Draw bars
-  trends.forEach((t, i) => {
-    const barH = Math.round((t.context / maxVal) * (h - 25));
-    const x = 10 + i * stepW;
-    const y = h - barH - 5;
-    const color = t.hasCompression ? '#10b981' : '#6366f1';
-    svg += `<rect x="${x}" y="${y}" width="${Math.max(2, stepW - 2)}" height="${barH}" fill="${color}" opacity="0.85" rx="1" />`;
-    if (t.hasCompression) {
-      svg += `<text x="${x + stepW / 2}" y="${Math.max(12, y - 4)}" font-size="9" fill="#10b981" text-anchor="middle">📦</text>`;
-    }
+  const W = container.clientWidth || 320;
+  const H = container.clientHeight || 192;
+
+  const padLeft = 42;
+  const padRight = 14;
+  const padTop = 18;
+  const padBottom = 26;
+  const plotW = Math.max(10, W - padLeft - padRight);
+  const plotH = Math.max(10, H - padTop - padBottom);
+
+  const rawMax = Math.max(...trends.map((t) => t.context || 0), 1000);
+  const maxVal = Math.ceil(rawMax * 1.05);
+
+  // Y-axis grid lines and labels (0%, 25%, 50%, 75%, 100%)
+  const yTicks = [0, 0.25, 0.5, 0.75, 1.0].map((r) => {
+    const val = Math.round(maxVal * r);
+    const y = padTop + plotH - r * plotH;
+    return `
+      <line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${(W - padRight).toFixed(1)}" y2="${y.toFixed(1)}" stroke="#1e293b" stroke-width="1" stroke-dasharray="${r === 0 ? 'none' : '3,3'}"/>
+      <text x="${(padLeft - 6).toFixed(1)}" y="${(y + 3.5).toFixed(1)}" fill="#64748b" font-size="9" text-anchor="end" font-family="monospace">${formatK(val)}</text>
+    `;
+  }).join('');
+
+  // X-axis step labels
+  const N = trends.length;
+  const xLabels = [];
+  if (N === 1) {
+    xLabels.push(`<text x="${(padLeft + plotW / 2).toFixed(1)}" y="${(padTop + plotH + 16).toFixed(1)}" fill="#64748b" font-size="9" text-anchor="middle" font-family="monospace">#${trends[0].step}</text>`);
+  } else if (N > 1) {
+    xLabels.push(`<text x="${padLeft.toFixed(1)}" y="${(padTop + plotH + 16).toFixed(1)}" fill="#64748b" font-size="9" text-anchor="start" font-family="monospace">#${trends[0].step}</text>`);
+    const midIdx = Math.floor(N / 2);
+    const midX = padLeft + (midIdx / (N - 1)) * plotW;
+    xLabels.push(`<text x="${midX.toFixed(1)}" y="${(padTop + plotH + 16).toFixed(1)}" fill="#64748b" font-size="9" text-anchor="middle" font-family="monospace">#${trends[midIdx].step}</text>`);
+    xLabels.push(`<text x="${(W - padRight).toFixed(1)}" y="${(padTop + plotH + 16).toFixed(1)}" fill="#64748b" font-size="9" text-anchor="end" font-family="monospace">#${trends[N - 1].step}</text>`);
+  }
+
+  // Coordinates
+  const points = trends.map((t, i) => {
+    const x = N === 1 ? padLeft + plotW / 2 : padLeft + (i / (N - 1)) * plotW;
+    const y = padTop + plotH - ((t.context || 0) / maxVal) * plotH;
+    return { x, y, t, i };
   });
 
-  svg += '</svg>';
-  container.innerHTML = svg;
+  const pathD = points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+  const areaD = `${pathD} L ${(W - padRight).toFixed(1)} ${(padTop + plotH).toFixed(1)} L ${padLeft.toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`;
+
+  // Compression indicators
+  const compMarkers = points.filter((p) => p.t.hasCompression).map((p) => `
+    <g>
+      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3" fill="#10b981" stroke="#0f172a" stroke-width="1.5"/>
+      <text x="${p.x.toFixed(1)}" y="${Math.max(12, p.y - 5).toFixed(1)}" font-size="9" fill="#34d399" text-anchor="middle">📦</text>
+    </g>
+  `).join('');
+
+  container.innerHTML = `
+    <svg width="100%" height="100%" viewBox="0 0 ${W} ${H}" class="overflow-visible block">
+      <defs>
+        <linearGradient id="trend-grad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#818cf8" stop-opacity="0.32"/>
+          <stop offset="95%" stop-color="#818cf8" stop-opacity="0.02"/>
+        </linearGradient>
+      </defs>
+      ${yTicks}
+      ${xLabels.join('')}
+      <path d="${areaD}" fill="url(#trend-grad)"/>
+      <path d="${pathD}" fill="none" stroke="#818cf8" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+      ${compMarkers}
+      <line id="chart-cursor-line" x1="0" y1="${padTop}" x2="0" y2="${padTop + plotH}" stroke="#38bdf8" stroke-width="1" stroke-dasharray="2,2" class="hidden"/>
+      <circle id="chart-cursor-dot" cx="0" cy="0" r="4" fill="#38bdf8" stroke="#ffffff" stroke-width="1.5" class="hidden"/>
+    </svg>
+    <div id="chart-tooltip" class="pointer-events-none absolute hidden z-20 px-2.5 py-2 rounded-lg bg-slate-900/95 border border-indigo-500/30 shadow-xl backdrop-blur-md text-xs font-mono transition-opacity"></div>
+  `;
+
+  // Hover Interaction
+  const hideTooltip = () => {
+    const line = document.getElementById('chart-cursor-line');
+    const dot = document.getElementById('chart-cursor-dot');
+    const tip = document.getElementById('chart-tooltip');
+    if (line) line.classList.add('hidden');
+    if (dot) dot.classList.add('hidden');
+    if (tip) tip.classList.add('hidden');
+  };
+
+  container.onmousemove = (e) => {
+    const rect = container.getBoundingClientRect();
+    const mouseX = e.clientX - rect.left;
+    if (mouseX < padLeft - 6 || mouseX > W - padRight + 6) {
+      hideTooltip();
+      return;
+    }
+    const ratio = Math.max(0, Math.min(1, (mouseX - padLeft) / plotW));
+    const idx = Math.min(trends.length - 1, Math.max(0, Math.round(ratio * (trends.length - 1))));
+    const p = points[idx];
+    if (!p) return;
+
+    const line = document.getElementById('chart-cursor-line');
+    const dot = document.getElementById('chart-cursor-dot');
+    const tip = document.getElementById('chart-tooltip');
+
+    if (line) {
+      line.setAttribute('x1', p.x.toFixed(1));
+      line.setAttribute('x2', p.x.toFixed(1));
+      line.classList.remove('hidden');
+    }
+    if (dot) {
+      dot.setAttribute('cx', p.x.toFixed(1));
+      dot.setAttribute('cy', p.y.toFixed(1));
+      dot.classList.remove('hidden');
+    }
+    if (tip) {
+      tip.classList.remove('hidden');
+      const compHtml = p.t.hasCompression
+        ? `<div class="text-emerald-400 font-semibold mt-1 flex items-center gap-1">📦 触发上下文压缩 ${p.t.dropAmount ? `(释放 -${formatK(p.t.dropAmount)})` : ''}</div>`
+        : '';
+      const timeStr = p.t.time ? p.t.time.slice(11, 19) : '';
+      tip.innerHTML = `
+        <div class="flex items-center justify-between gap-3 text-slate-400 border-b border-slate-800 pb-1 mb-1">
+          <span class="text-indigo-400 font-bold">步数 #${p.t.step}</span>
+          <span class="text-[10px] text-slate-500">${timeStr}</span>
+        </div>
+        <div class="text-sm font-bold text-white flex items-center gap-1.5">
+          <span class="w-2 h-2 rounded-full bg-indigo-400"></span>${formatK(p.t.context)} <span class="text-[11px] font-normal text-slate-400">Tokens</span>
+        </div>
+        <div class="text-[10px] text-slate-300 mt-1 flex gap-2">
+          <span>入: <b class="text-slate-200">${formatK(p.t.input)}</b></span>
+          <span>缓: <b class="text-emerald-400">${formatK(p.t.cache)}</b></span>
+          <span>出: <b class="text-indigo-300">${formatK(p.t.output)}</b></span>
+        </div>
+        ${compHtml}
+      `;
+
+      const tipW = 170;
+      let left = p.x + 12;
+      if (left + tipW > W) {
+        left = p.x - tipW - 12;
+      }
+      left = Math.max(6, left);
+      let top = Math.max(6, Math.min(H - 85, p.y - 30));
+      tip.style.left = `${left}px`;
+      tip.style.top = `${top}px`;
+    }
+  };
+
+  container.onmouseleave = hideTooltip;
 }
 
 // ==================== 3. BILLION CONTEXT MODULE ====================
