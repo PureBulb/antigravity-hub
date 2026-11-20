@@ -140,15 +140,30 @@ async function fetchTokenStats() {
     }
 
     // Turns List
-    if (data.turns) {
+    if (data.turns && Array.isArray(data.turns)) {
+      const countEl = document.getElementById('turn-count');
+      if (countEl) countEl.textContent = `共 ${data.turns.length} 轮`;
+
       const tContainer = document.getElementById('turn-list');
-      tContainer.innerHTML = data.turns.slice(0, 20).map((t) => `
-        <div class="p-2 rounded bg-slate-900 border border-slate-800 flex items-center justify-between text-xs font-mono">
-          <div class="text-slate-400">#${t.step}</div>
-          <div class="text-slate-300">入: ${formatK(t.input)} / 缓: ${formatK(t.cache)} / 出: ${formatK(t.output)}</div>
-          <div class="text-emerald-400">${t.hitRate}%</div>
-        </div>
-      `).join('');
+      if (tContainer) {
+        if (data.turns.length === 0) {
+          tContainer.innerHTML = '<div class="text-center py-6 text-slate-500 text-xs font-mono">暂无轮次记录</div>';
+        } else {
+          tContainer.innerHTML = data.turns.slice(0, 50).map((t) => {
+            const timeStr = t.time ? t.time.slice(11, 19) : '';
+            return `
+              <div class="p-2 rounded bg-slate-900 border border-slate-800 flex items-center justify-between text-xs font-mono">
+                <div class="flex items-center gap-2">
+                  <span class="text-indigo-400 font-bold">#${t.step}</span>
+                  <span class="text-slate-500 text-[10px]">${timeStr}</span>
+                </div>
+                <div class="text-slate-300 text-[11px]">入: ${formatK(t.input)} · 缓: ${formatK(t.cache)} · 出: ${formatK(t.output)}</div>
+                <span class="px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">${t.hitRate}%</span>
+              </div>
+            `;
+          }).join('');
+        }
+      }
     }
   } catch (_) {}
 }

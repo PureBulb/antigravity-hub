@@ -165,7 +165,7 @@ svg.w-3\.5, svg[width="14"] {
 .bg-purple-500 { background-color: #a855f7; }
 .bg-sky-400 { background-color: #38bdf8; }
 .bg-slate-400 { background-color: #94a3b8; }
-.bg-gradient-to-br { background-image: linear-gradient(135deg, #6366f1 0%, #9333ea 100%); }
+.bg-gradient-to-br { background-image: linear-gradient(135deg, rgba(30, 41, 59, 0.8) 0%, rgba(15, 23, 42, 0.95) 100%); }
 
 /* Text Colors */
 .text-slate-100 { color: #f8fafc; }
@@ -189,6 +189,7 @@ svg.w-3\.5, svg[width="14"] {
 .border-slate-700 { border-color: #334155; }
 .border-slate-700\/80 { border-color: rgba(51, 65, 85, 0.8); }
 .border-indigo-500\/20 { border-color: rgba(99, 102, 241, 0.25); }
+.border-indigo-500\/30 { border-color: rgba(99, 102, 241, 0.35); }
 .border-emerald-500\/20 { border-color: rgba(16, 185, 129, 0.25); }
 .border-rose-500\/20 { border-color: rgba(244, 63, 94, 0.25); }
 .border-none { border: none !important; }
@@ -212,6 +213,8 @@ svg.w-3\.5, svg[width="14"] {
 .text-sm { font-size: 13px; line-height: 18px; }
 .text-lg { font-size: 17px; line-height: 22px; }
 .text-xl { font-size: 20px; line-height: 26px; }
+.text-2xl { font-size: 24px; line-height: 28px; }
+.tracking-tight { letter-spacing: -0.025em; }
 
 /* Buttons & Inputs */
 button {
