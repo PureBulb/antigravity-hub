@@ -51,7 +51,8 @@ const PRICING_PROFILES = {
 const USD_TO_CNY = 7.25;
 
 // ==================== 1. UI ZH-CN SETTINGS & DICTIONARY ====================
-const ZH_DICT_FILE = join(os.homedir(), '.gemini', 'config', 'plugins', 'ui-zh-cn', 'dict.json');
+const ZH_DICT_BUNDLED_FILE = join(PLUGIN_ROOT, 'dict.json');
+const ZH_DICT_FALLBACK_FILE = join(os.homedir(), '.gemini', 'config', 'plugins', 'ui-zh-cn', 'dict.json');
 const ZH_SETTINGS_FILE = join(APP_DATA_DIR, 'sidecar_data', 'ui-zh-cn', 'panel', 'data', 'settings.json');
 
 function loadZhSettings() {
@@ -73,11 +74,13 @@ function saveZhSettings(next) {
 }
 
 function loadZhDict() {
-  try {
-    if (existsSync(ZH_DICT_FILE)) {
-      return JSON.parse(readFileSync(ZH_DICT_FILE, 'utf8'));
-    }
-  } catch (_) {}
+  for (const file of [ZH_DICT_BUNDLED_FILE, ZH_DICT_FALLBACK_FILE]) {
+    try {
+      if (existsSync(file)) {
+        return JSON.parse(readFileSync(file, 'utf8'));
+      }
+    } catch (_) {}
+  }
   return { exact: {}, patterns: [] };
 }
 
