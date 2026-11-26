@@ -148,6 +148,38 @@ function saveWpSettings(next) {
   return next;
 }
 
+// ==================== 2.5 TOKEN CAPSULE SETTINGS ====================
+const CAPSULE_SETTINGS_FILE = join(HUB_DATA_DIR, 'capsule_settings.json');
+const CAPSULE_DEFAULTS = {
+  enabled: true,
+  modelKey: 'gemini-4-neon',
+  resetSeq: 0,
+};
+
+function loadCapsuleSettings() {
+  try {
+    if (existsSync(CAPSULE_SETTINGS_FILE)) {
+      return { ...CAPSULE_DEFAULTS, ...JSON.parse(readFileSync(CAPSULE_SETTINGS_FILE, 'utf8')) };
+    }
+  } catch (_) {}
+  return { ...CAPSULE_DEFAULTS };
+}
+
+function saveCapsuleSettings(next) {
+  try {
+    mkdirSync(dirname(CAPSULE_SETTINGS_FILE), { recursive: true });
+    writeFileSync(CAPSULE_SETTINGS_FILE, JSON.stringify(next, null, 2), 'utf8');
+  } catch (_) {}
+  return next;
+}
+
+function formatK(num) {
+  if (num === undefined || num === null || Number.isNaN(num)) return '0';
+  if (num >= 1000000) return `${(num / 1000000).toFixed(2)}M`;
+  if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
+  return String(num);
+}
+
 // ==================== 3. CDP INJECTION CONTROLLER ====================
 function getDevToolsPort() {
   const candidates = [
@@ -562,6 +594,553 @@ function buildWpIframeGlassScript(payload) {
 `;
 }
 
+function buildTokenCapsuleScript(payload) {
+  const jsonPayload = JSON.stringify(payload);
+  return `
+(function applyAgyHubTokenCapsule(cfg) {
+  try {
+    const HOST_ID = 'agy-hub-token-capsule-host';
+    const POS_KEY = 'agy_hub_capsule_pos_v1';
+    const MIN_KEY = 'agy_hub_capsule_min_v1';
+    const VER = '1';
+
+    let host = document.getElementById(HOST_ID);
+    if (!cfg || !cfg.enabled) {
+      if (host) host.remove();
+      return 'capsule-disabled';
+    }
+
+    if (host && host.dataset.ver !== VER) {
+      host.remove();
+      host = null;
+    }
+
+    const buildHtml = () => \`
+      <style>
+        :host {
+          all: initial;
+          position: fixed;
+          z-index: 2147483000;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+          user-select: none;
+          -webkit-user-select: none;
+          pointer-events: none;
+        }
+        .wrap {
+          position: relative;
+          display: inline-flex;
+          flex-direction: column;
+          align-items: center;
+          pointer-events: auto;
+        }
+        .pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          padding: 4px 10px 4px 8px;
+          border-radius: 999px;
+          font-size: 11.5px;
+          line-height: 1.2;
+          letter-spacing: 0.01em;
+          cursor: grab;
+          backdrop-filter: blur(16px) saturate(160%);
+          -webkit-backdrop-filter: blur(16px) saturate(160%);
+          transition: box-shadow 0.2s ease, border-color 0.2s ease, transform 0.15s ease, opacity 0.2s ease;
+          white-space: nowrap;
+        }
+        .pill:active { cursor: grabbing; }
+        .wrap.dark .pill {
+          background: rgba(15, 18, 28, 0.78);
+          border: 1px solid rgba(148, 163, 184, 0.24);
+          color: #e2e8f0;
+          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+        }
+        .wrap.dark .pill:hover {
+          border-color: rgba(129, 140, 248, 0.55);
+          box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(99, 102, 241, 0.25);
+        }
+        .wrap.light .pill {
+          background: rgba(255, 255, 255, 0.84);
+          border: 1px solid rgba(100, 116, 139, 0.26);
+          color: #1e293b;
+          box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+        }
+        .wrap.light .pill:hover {
+          border-color: rgba(99, 102, 241, 0.5);
+        }
+        .grip {
+          display: inline-flex;
+          align-items: center;
+          opacity: 0.45;
+          font-size: 11px;
+          margin-right: -2px;
+        }
+        .pill:hover .grip { opacity: 0.85; }
+        .dot-live {
+          width: 6px;
+          height: 6px;
+          border-radius: 50%;
+          background: #10b981;
+          box-shadow: 0 0 6px rgba(16, 185, 129, 0.75);
+          flex-shrink: 0;
+        }
+        .dot-live.off { background: #64748b; box-shadow: none; }
+        .sep {
+          width: 1px;
+          height: 11px;
+          opacity: 0.22;
+          background: currentColor;
+          flex-shrink: 0;
+        }
+        .metric {
+          display: inline-flex;
+          align-items: center;
+          gap: 3px;
+        }
+        .lbl { opacity: 0.62; font-size: 10.5px; }
+        .val {
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          font-weight: 600;
+          font-variant-numeric: tabular-nums;
+        }
+        .c-good { color: #34d399; }
+        .c-mid  { color: #fbbf24; }
+        .c-low  { color: #fb7185; }
+        .c-cost { color: #a5b4fc; }
+        .wrap.light .c-good { color: #059669; }
+        .wrap.light .c-mid  { color: #d97706; }
+        .wrap.light .c-low  { color: #e11d48; }
+        .wrap.light .c-cost { color: #4f46e5; }
+        .bar-mini {
+          width: 34px;
+          height: 5px;
+          border-radius: 99px;
+          overflow: hidden;
+          background: rgba(148, 163, 184, 0.22);
+          display: inline-block;
+        }
+        .bar-mini > i {
+          display: block;
+          height: 100%;
+          border-radius: 99px;
+          transition: width 0.35s ease;
+        }
+        .btn-mini {
+          all: unset;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 17px;
+          height: 17px;
+          border-radius: 50%;
+          font-size: 10px;
+          cursor: pointer;
+          opacity: 0.6;
+          transition: opacity 0.15s, background 0.15s;
+        }
+        .btn-mini:hover {
+          opacity: 1;
+          background: rgba(148, 163, 184, 0.2);
+        }
+        .full-only { display: inline-flex; align-items: center; gap: 7px; }
+        .wrap.minimized .full-only { display: none; }
+        .mini-only { display: none; align-items: center; gap: 5px; }
+        .wrap.minimized .mini-only { display: inline-flex; }
+
+        /* Popover */
+        .popover {
+          position: absolute;
+          left: 50%;
+          transform: translateX(-50%);
+          width: 340px;
+          border-radius: 12px;
+          padding: 12px 14px;
+          backdrop-filter: blur(20px) saturate(170%);
+          -webkit-backdrop-filter: blur(20px) saturate(170%);
+          display: none;
+          flex-direction: column;
+          gap: 10px;
+          font-size: 11.5px;
+          z-index: 2;
+        }
+        .wrap.open .popover { display: flex; }
+        .wrap.pop-up .popover { bottom: calc(100% + 8px); top: auto; }
+        .wrap.pop-down .popover { top: calc(100% + 8px); bottom: auto; }
+        .wrap.dark .popover {
+          background: rgba(13, 16, 26, 0.92);
+          border: 1px solid rgba(148, 163, 184, 0.25);
+          color: #e2e8f0;
+          box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+        }
+        .wrap.light .popover {
+          background: rgba(255, 255, 255, 0.95);
+          border: 1px solid rgba(100, 116, 139, 0.25);
+          color: #1e293b;
+          box-shadow: 0 14px 32px rgba(15, 23, 42, 0.16);
+        }
+        .pop-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+        }
+        .pop-title { font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 6px; }
+        .pop-sub { font-size: 10px; opacity: 0.6; font-family: ui-monospace, monospace; }
+        .pop-actions { display: flex; align-items: center; gap: 4px; }
+        .pop-btn {
+          all: unset;
+          padding: 2px 7px;
+          border-radius: 6px;
+          font-size: 10px;
+          cursor: pointer;
+          opacity: 0.75;
+          border: 1px solid rgba(148, 163, 184, 0.25);
+          transition: opacity 0.15s, background 0.15s;
+        }
+        .pop-btn:hover { opacity: 1; background: rgba(129, 140, 248, 0.18); }
+        .grid4 {
+          display: grid;
+          grid-template-columns: repeat(4, 1fr);
+          gap: 6px;
+        }
+        .tile {
+          padding: 6px 7px;
+          border-radius: 8px;
+          background: rgba(148, 163, 184, 0.08);
+          border: 1px solid rgba(148, 163, 184, 0.14);
+        }
+        .tile-k { font-size: 9.5px; opacity: 0.62; }
+        .tile-v { font-size: 12px; font-weight: 700; font-family: ui-monospace, monospace; margin-top: 2px; }
+        .stack-bar {
+          width: 100%;
+          height: 7px;
+          border-radius: 99px;
+          overflow: hidden;
+          display: flex;
+          background: rgba(148, 163, 184, 0.18);
+        }
+        .legend {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 4px 6px;
+          font-size: 10px;
+          font-family: ui-monospace, monospace;
+        }
+        .leg-item { display: flex; align-items: center; gap: 4px; opacity: 0.85; }
+        .sw { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+        .cost-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding-top: 8px;
+          border-top: 1px solid rgba(148, 163, 184, 0.16);
+          font-family: ui-monospace, monospace;
+          font-size: 11px;
+        }
+        .save-badge {
+          padding: 2px 7px;
+          border-radius: 99px;
+          font-size: 10px;
+          font-weight: 600;
+          background: rgba(16, 185, 129, 0.15);
+          color: #34d399;
+        }
+        .wrap.light .save-badge { color: #059669; }
+      </style>
+      <div class="wrap dark pop-up" id="wrap">
+        <div class="popover" id="popover">
+          <div class="pop-head">
+            <div>
+              <div class="pop-title">⚡ Token 实时监控 <span class="pop-sub" id="p-conv"></span></div>
+              <div class="pop-sub" id="p-model"></div>
+            </div>
+            <div class="pop-actions">
+              <button class="pop-btn" id="btn-reset" title="恢复默认位置">↺ 重置</button>
+              <button class="pop-btn" id="btn-close" title="收起详情">✕</button>
+            </div>
+          </div>
+          <div class="grid4">
+            <div class="tile"><div class="tile-k">当轮输入</div><div class="tile-v" id="p-in">0</div></div>
+            <div class="tile"><div class="tile-k">当轮缓存</div><div class="tile-v c-good" id="p-cache">0</div></div>
+            <div class="tile"><div class="tile-k">当轮输出</div><div class="tile-v c-cost" id="p-out">0</div></div>
+            <div class="tile"><div class="tile-k">均命中率</div><div class="tile-v c-good" id="p-ovhit">0%</div></div>
+          </div>
+          <div>
+            <div style="display:flex;justify-content:space-between;font-size:10px;opacity:0.75;margin-bottom:4px;">
+              <span>上下文构成 (6 分类)</span>
+              <span id="p-ctx-detail" style="font-family:ui-monospace,monospace;">0 / 1M</span>
+            </div>
+            <div class="stack-bar" id="p-stack">
+              <i id="sb-tools" style="background:#fbbf24;width:42%"></i>
+              <i id="sb-sys" style="background:#3b82f6;width:22%"></i>
+              <i id="sb-think" style="background:#a855f7;width:15%"></i>
+              <i id="sb-asst" style="background:#10b981;width:11%"></i>
+              <i id="sb-user" style="background:#38bdf8;width:6%"></i>
+              <i id="sb-sum" style="background:#94a3b8;width:4%"></i>
+            </div>
+            <div class="legend" style="margin-top:6px;">
+              <div class="leg-item"><span class="sw" style="background:#fbbf24"></span>工具 <b id="lg-tools">0%</b></div>
+              <div class="leg-item"><span class="sw" style="background:#3b82f6"></span>系统 <b id="lg-sys">0%</b></div>
+              <div class="leg-item"><span class="sw" style="background:#a855f7"></span>思考 <b id="lg-think">0%</b></div>
+              <div class="leg-item"><span class="sw" style="background:#10b981"></span>回复 <b id="lg-asst">0%</b></div>
+              <div class="leg-item"><span class="sw" style="background:#38bdf8"></span>用户 <b id="lg-user">0%</b></div>
+              <div class="leg-item"><span class="sw" style="background:#94a3b8"></span>摘要 <b id="lg-sum">0%</b></div>
+            </div>
+          </div>
+          <div class="cost-row">
+            <div><b id="p-usd">$0.00</b> <span style="opacity:0.65" id="p-cny">≈ ¥0.00</span></div>
+            <span class="save-badge" id="p-save">缓存省 $0.00</span>
+          </div>
+        </div>
+
+        <div class="pill" id="pill" title="点击展开详情 · 按住拖拽位置">
+          <span class="grip">⋮⋮</span>
+          <span class="dot-live" id="dot-live"></span>
+          <span class="mini-only">
+            <span class="val" id="m-total">0</span>
+            <span class="sep"></span>
+            <span class="val" id="m-ctx">0%</span>
+          </span>
+          <span class="full-only">
+            <span class="metric"><span class="lbl">消耗</span><span class="val" id="v-total">0</span></span>
+            <span class="sep"></span>
+            <span class="metric"><span class="lbl">速度</span><span class="val" id="v-speed">~0 t/s</span></span>
+            <span class="sep"></span>
+            <span class="metric"><span class="lbl">缓存</span><span class="val c-good" id="v-hit">0%</span></span>
+            <span class="sep"></span>
+            <span class="metric">
+              <span class="lbl">上下文</span>
+              <span class="val" id="v-ctx">0 (0%)</span>
+              <span class="bar-mini"><i id="v-ctx-bar" style="width:0%;background:#34d399;"></i></span>
+            </span>
+            <span class="sep"></span>
+            <span class="metric"><span class="val c-cost" id="v-cost">$0.00</span></span>
+          </span>
+          <button class="btn-mini" id="btn-min" title="折叠 / 展开胶囊">—</button>
+        </div>
+      </div>
+    \`;
+
+    if (!host) {
+      host = document.createElement('div');
+      host.id = HOST_ID;
+      host.dataset.ver = VER;
+      const shadow = host.attachShadow({ mode: 'open' });
+      shadow.innerHTML = buildHtml();
+      document.body.appendChild(host);
+
+      const wrap = shadow.getElementById('wrap');
+      const pill = shadow.getElementById('pill');
+      const btnMin = shadow.getElementById('btn-min');
+      const btnClose = shadow.getElementById('btn-close');
+      const btnReset = shadow.getElementById('btn-reset');
+
+      const state = {
+        customPos: null,
+        minimized: localStorage.getItem(MIN_KEY) === '1',
+        open: false,
+        lastResetSeq: 0,
+      };
+      try {
+        const saved = JSON.parse(localStorage.getItem(POS_KEY) || 'null');
+        if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+          state.customPos = saved;
+        }
+      } catch (_) {}
+
+      const applyMinUI = () => {
+        wrap.classList.toggle('minimized', state.minimized);
+        btnMin.textContent = state.minimized ? '+' : '—';
+        btnMin.title = state.minimized ? '展开胶囊' : '折叠为极简模式';
+        if (state.minimized) {
+          state.open = false;
+          wrap.classList.remove('open');
+        }
+      };
+
+      const placeHost = () => {
+        const rect = host.getBoundingClientRect();
+        const w = rect.width || 360;
+        const h = rect.height || 30;
+        let x, y;
+        if (state.customPos) {
+          x = state.customPos.x;
+          y = state.customPos.y;
+        } else {
+          const cb = document.querySelector('[role="combobox"]');
+          let card = cb;
+          for (let i = 0; i < 6 && card && card.parentElement; i++) {
+            const pr = card.parentElement.getBoundingClientRect();
+            if (pr.height > 200) break;
+            card = card.parentElement;
+          }
+          const cr = card ? card.getBoundingClientRect() : null;
+          if (cr && cr.width > 160 && cr.top > 80) {
+            x = Math.round(cr.left + (cr.width - w) / 2);
+            y = Math.round(cr.top - h - 8);
+          } else {
+            x = Math.round((window.innerWidth - w) / 2);
+            y = Math.round(window.innerHeight - h - 118);
+          }
+        }
+        x = Math.max(8, Math.min(window.innerWidth - w - 8, x));
+        y = Math.max(8, Math.min(window.innerHeight - h - 8, y));
+        host.style.left = x + 'px';
+        host.style.top = y + 'px';
+        const popDown = y < window.innerHeight * 0.42;
+        wrap.classList.toggle('pop-down', popDown);
+        wrap.classList.toggle('pop-up', !popDown);
+      };
+
+      // Drag vs Click
+      let dragging = false, moved = false, startX = 0, startY = 0, origX = 0, origY = 0;
+      pill.addEventListener('pointerdown', (e) => {
+        if (e.target === btnMin) return;
+        dragging = true;
+        moved = false;
+        startX = e.clientX;
+        startY = e.clientY;
+        const r = host.getBoundingClientRect();
+        origX = r.left;
+        origY = r.top;
+        pill.setPointerCapture(e.pointerId);
+      });
+      pill.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
+        if (!moved) return;
+        state.customPos = { x: Math.round(origX + dx), y: Math.round(origY + dy) };
+        placeHost();
+      });
+      pill.addEventListener('pointerup', (e) => {
+        if (!dragging) return;
+        dragging = false;
+        try { pill.releasePointerCapture(e.pointerId); } catch (_) {}
+        if (moved && state.customPos) {
+          localStorage.setItem(POS_KEY, JSON.stringify(state.customPos));
+        } else {
+          if (state.minimized) {
+            state.minimized = false;
+            localStorage.setItem(MIN_KEY, '0');
+            applyMinUI();
+            requestAnimationFrame(placeHost);
+          } else {
+            state.open = !state.open;
+            wrap.classList.toggle('open', state.open);
+            placeHost();
+          }
+        }
+      });
+
+      btnMin.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.minimized = !state.minimized;
+        localStorage.setItem(MIN_KEY, state.minimized ? '1' : '0');
+        applyMinUI();
+        requestAnimationFrame(placeHost);
+      });
+      btnClose.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.open = false;
+        wrap.classList.remove('open');
+      });
+      btnReset.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.customPos = null;
+        localStorage.removeItem(POS_KEY);
+        placeHost();
+      });
+
+      document.addEventListener('pointerdown', (e) => {
+        if (!state.open) return;
+        if (e.target === host || (e.composedPath && e.composedPath().includes(host))) return;
+        state.open = false;
+        wrap.classList.remove('open');
+      });
+      window.addEventListener('resize', () => requestAnimationFrame(placeHost));
+
+      applyMinUI();
+      host.__hubCapsule = { shadow, wrap, state, placeHost };
+      requestAnimationFrame(placeHost);
+    }
+
+    const { shadow, wrap, state, placeHost } = host.__hubCapsule;
+    const isLight = cfg.colorScheme === 'light';
+    wrap.classList.toggle('light', isLight);
+    wrap.classList.toggle('dark', !isLight);
+
+    if (cfg.resetSeq && cfg.resetSeq !== state.lastResetSeq) {
+      state.lastResetSeq = cfg.resetSeq;
+      if (cfg.resetSeq > 0 && localStorage.getItem(POS_KEY)) {
+        state.customPos = null;
+        localStorage.removeItem(POS_KEY);
+      }
+    }
+
+    const dot = shadow.getElementById('dot-live');
+    dot.classList.toggle('off', !cfg.connected);
+
+    if (cfg.connected && cfg.stats) {
+      const st = cfg.stats;
+      const setT = (id, txt) => { const el = shadow.getElementById(id); if (el) el.textContent = txt; };
+      setT('v-total', st.totalFormatted);
+      setT('m-total', st.totalFormatted);
+      setT('v-speed', st.speedStr);
+      setT('v-hit', st.lastHitRate + '%');
+      setT('v-ctx', st.ctxFormatted + ' (' + st.ctxPct + '%)');
+      setT('m-ctx', st.ctxPct + '%');
+      setT('v-cost', '$' + st.costUsd);
+
+      const hitEl = shadow.getElementById('v-hit');
+      const hitNum = parseFloat(st.lastHitRate) || 0;
+      hitEl.className = 'val ' + (hitNum >= 80 ? 'c-good' : (hitNum >= 40 ? 'c-mid' : 'c-low'));
+
+      const ctxNum = Math.min(100, Math.max(0, parseFloat(st.ctxPct) || 0));
+      const bar = shadow.getElementById('v-ctx-bar');
+      if (bar) {
+        bar.style.width = ctxNum + '%';
+        bar.style.background = ctxNum >= 85 ? '#fb7185' : (ctxNum >= 60 ? '#fbbf24' : '#34d399');
+      }
+
+      setT('p-conv', cfg.convId ? ('#' + cfg.convId.slice(0, 8) + ' · ' + st.turnsCount + '轮') : (st.turnsCount + '轮'));
+      setT('p-model', st.modelName || '');
+      setT('p-in', st.lastInFormatted);
+      setT('p-cache', st.lastCacheFormatted);
+      setT('p-out', st.lastOutFormatted);
+      setT('p-ovhit', st.overallHitRate + '%');
+      setT('p-ctx-detail', st.ctxFormatted + ' (' + st.ctxPct + '%)');
+      setT('p-usd', '$' + st.costUsd);
+      setT('p-cny', '≈ ¥' + st.costCny);
+      setT('p-save', '缓存省 $' + st.savedUsd);
+
+      if (st.bd) {
+        const setW = (id, pct) => { const el = shadow.getElementById(id); if (el) el.style.width = pct + '%'; };
+        setW('sb-tools', st.bd.toolsPct);
+        setW('sb-sys', st.bd.systemPct);
+        setW('sb-think', st.bd.thinkingPct);
+        setW('sb-asst', st.bd.assistantPct);
+        setW('sb-user', st.bd.userPct);
+        setW('sb-sum', st.bd.summariesPct);
+        setT('lg-tools', st.bd.toolsPct + '%');
+        setT('lg-sys', st.bd.systemPct + '%');
+        setT('lg-think', st.bd.thinkingPct + '%');
+        setT('lg-asst', st.bd.assistantPct + '%');
+        setT('lg-user', st.bd.userPct + '%');
+        setT('lg-sum', st.bd.summariesPct + '%');
+      }
+    }
+
+    if (!state.customPos) requestAnimationFrame(placeHost);
+    return 'capsule-ok';
+  } catch (e) {
+    return 'capsule-err:' + (e && e.message);
+  }
+})(${jsonPayload});
+`;
+}
+
 async function runCdpInjectionLoop() {
   const port = getDevToolsPort();
   if (!port) return;
@@ -581,15 +1160,57 @@ async function runCdpInjectionLoop() {
 
     const wpPayload = buildWpPayload();
     const wpPageScript = buildWpRendererScript(wpPayload);
+    const capsuleSettings = loadCapsuleSettings();
 
     let detectedColorScheme = 'dark';
     for (const page of pages) {
       if (!page.webSocketDebuggerUrl) continue;
+      const pageUrl = String(page.url || '');
+      const isSplash = pageUrl.startsWith('data:');
       try {
         const cs = await cdpEval(page.webSocketDebuggerUrl, 'getComputedStyle(document.documentElement).colorScheme', 1500).catch(() => null);
         if (cs === 'light' || cs === 'dark') detectedColorScheme = cs;
         if (zhScript) await cdpEval(page.webSocketDebuggerUrl, zhScript, 2000).catch(() => {});
         await cdpEval(page.webSocketDebuggerUrl, wpPageScript, 2000).catch(() => {});
+
+        if (!isSplash) {
+          const convMatch = pageUrl.match(/\/c\/([0-9a-f-]{36})/i);
+          const convId = convMatch ? convMatch[1] : '';
+          let capsulePayload = {
+            enabled: capsuleSettings.enabled,
+            colorScheme: detectedColorScheme,
+            resetSeq: capsuleSettings.resetSeq || 0,
+            convId,
+            connected: false,
+            stats: null,
+          };
+          if (capsuleSettings.enabled) {
+            const data = getStatsForConversation(convId, capsuleSettings.modelKey || 'gemini-4-neon');
+            if (data && data.connected && data.summary) {
+              const s = data.summary;
+              capsulePayload.connected = true;
+              capsulePayload.stats = {
+                totalFormatted: formatK(s.grandTotal),
+                speedStr: s.speedStr || '~48.0 t/s',
+                lastHitRate: s.lastHitRate || s.overallHitRate || '0.0',
+                overallHitRate: s.overallHitRate || '0.0',
+                ctxFormatted: formatK(s.currentContext),
+                ctxPct: s.contextPct || '0.0',
+                turnsCount: s.turnsCount || 0,
+                lastInFormatted: formatK(s.lastInput),
+                lastCacheFormatted: formatK(s.lastCache),
+                lastOutFormatted: formatK(s.lastOutput),
+                modelName: s.cost?.modelName || '',
+                costUsd: s.cost ? s.cost.totalUSD.toFixed(2) : '0.00',
+                costCny: s.cost ? s.cost.totalCNY.toFixed(2) : '0.00',
+                savedUsd: s.cost ? s.cost.cacheSavingsUSD.toFixed(2) : '0.00',
+                bd: s.breakdown || null,
+              };
+            }
+          }
+          const capsuleScript = buildTokenCapsuleScript(capsulePayload);
+          await cdpEval(page.webSocketDebuggerUrl, capsuleScript, 2000).catch(() => {});
+        }
       } catch (_) {}
     }
 
@@ -791,17 +1412,71 @@ function parseTranscriptData(raw, modelKey = 'gemini-4-neon') {
   }
 
   const currentContext = lastInput + lastCache;
+  const lastHitRate = currentContext > 0 ? ((lastCache / currentContext) * 100).toFixed(1) : '0.0';
   const overallHitRate = (totalInput + totalCache) > 0
     ? ((totalCache / (totalInput + totalCache)) * 100).toFixed(1)
     : '0.0';
 
-  // 6-Category Breakdown estimation
-  const bdTools = Math.round(currentContext * 0.42);
-  const bdSystem = Math.round(currentContext * 0.22);
-  const bdThinking = Math.round(currentContext * 0.15);
-  const bdAssistant = Math.round(currentContext * 0.11);
-  const bdUser = Math.round(currentContext * 0.06);
-  const bdSummaries = Math.max(0, currentContext - (bdTools + bdSystem + bdThinking + bdAssistant + bdUser));
+  // Measured generation speed (TPS)
+  const stepMap = new Map();
+  for (const s of steps) {
+    if (s.step_index !== undefined) stepMap.set(s.step_index, s);
+  }
+  const measuredSpeeds = [];
+  for (const s of steps) {
+    const outT = Number(s.output_tokens) || 0;
+    if (outT <= 0 || !s.created_at || s.step_index === undefined) continue;
+    const next = stepMap.get(s.step_index + 1);
+    if (next && next.created_at && (next.type === 'GENERIC' || next.type === 'TOOL_RESULT')) {
+      const sec = (new Date(next.created_at).getTime() - new Date(s.created_at).getTime()) / 1000;
+      if (sec >= 1.0) {
+        const sp = outT / sec;
+        if (sp >= 10 && sp <= 180) measuredSpeeds.push(sp);
+      }
+    }
+  }
+  let speedValue = 48.0;
+  if (measuredSpeeds.length > 0) {
+    const recent = measuredSpeeds.slice(-5);
+    speedValue = recent.reduce((a, b) => a + b, 0) / recent.length;
+  }
+  const speedStr = `~${speedValue.toFixed(1)} t/s`;
+
+  // 6-Category Breakdown estimation (character-weighted)
+  let toolChars = 0, userChars = 0, thinkingChars = 0, assistantChars = 0, systemChars = 0, summaryChars = 0;
+  for (const s of steps) {
+    const stype = s.type;
+    const content = typeof s.content === 'string' ? s.content : '';
+    const tcalls = Array.isArray(s.tool_calls) ? s.tool_calls : [];
+    if (s.thinking) thinkingChars += String(s.thinking).length;
+    if (tcalls.length > 0) {
+      for (const tc of tcalls) toolChars += tc.args ? JSON.stringify(tc.args).length : 0;
+    }
+    if (stype === 'USER_INPUT') userChars += content.length;
+    else if (stype === 'PLANNER_RESPONSE') assistantChars += content.length;
+    else if (stype === 'GENERIC' || stype === 'TOOL_RESULT') toolChars += content.length;
+    else if (stype === 'CONVERSATION_SUMMARY' || stype === 'SUMMARY') summaryChars += content.length;
+    else systemChars += content.length;
+  }
+  const totalMeasuredChars = toolChars + userChars + thinkingChars + assistantChars + systemChars + summaryChars;
+  let bdTools, bdSystem, bdThinking, bdAssistant, bdUser, bdSummaries;
+  if (totalMeasuredChars > 0 && currentContext > 0) {
+    const baselineSys = Math.min(Math.round(currentContext * 0.25), 14000);
+    const rem = Math.max(0, currentContext - baselineSys);
+    bdTools = Math.round(rem * (toolChars / totalMeasuredChars));
+    bdThinking = Math.round(rem * (thinkingChars / totalMeasuredChars));
+    bdAssistant = Math.round(rem * (assistantChars / totalMeasuredChars));
+    bdUser = Math.round(rem * (userChars / totalMeasuredChars));
+    bdSummaries = Math.round(rem * (summaryChars / totalMeasuredChars));
+    bdSystem = Math.max(0, currentContext - (bdTools + bdThinking + bdAssistant + bdUser + bdSummaries));
+  } else {
+    bdTools = Math.round(currentContext * 0.42);
+    bdSystem = Math.round(currentContext * 0.22);
+    bdThinking = Math.round(currentContext * 0.15);
+    bdAssistant = Math.round(currentContext * 0.11);
+    bdUser = Math.round(currentContext * 0.06);
+    bdSummaries = Math.max(0, currentContext - (bdTools + bdSystem + bdThinking + bdAssistant + bdUser));
+  }
 
   const breakdown = {
     tools: bdTools,
@@ -850,8 +1525,10 @@ function parseTranscriptData(raw, modelKey = 'gemini-4-neon') {
       lastCache,
       lastOutput,
       currentContext,
-      contextPct: ((currentContext / 1000000) * 100).toFixed(1),
+      contextPct: ((currentContext / 1048576) * 100).toFixed(1),
+      lastHitRate,
       overallHitRate,
+      speedStr,
       turnsCount: turns.length,
       breakdown,
       cost,
@@ -864,6 +1541,42 @@ function parseTranscriptData(raw, modelKey = 'gemini-4-neon') {
     turns: turns.reverse(),
     availableModels: Object.entries(PRICING_PROFILES).map(([k, v]) => ({ key: k, name: v.name })),
   };
+}
+
+function getStatsForConversation(convId, modelKey = 'gemini-4-neon') {
+  const transcriptPath = findTranscriptFile(convId);
+  if (!transcriptPath || !existsSync(transcriptPath)) {
+    return {
+      connected: false,
+      message: '未找到会话日志数据',
+      summary: null,
+      trends: [],
+      files: [],
+      commands: [],
+      turns: [],
+    };
+  }
+  try {
+    const stat = statSync(transcriptPath);
+    const cached = fileStatCache.get(transcriptPath);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.result) {
+      if (cached.result.summary?.cost?.modelKey !== modelKey) {
+        const sum = cached.result.summary;
+        sum.cost = calculateCost(sum.totalInput, sum.totalCache, sum.totalOutput, modelKey);
+      }
+      return cached.result;
+    }
+
+    const raw = readFileSync(transcriptPath, 'utf8');
+    const result = parseTranscriptData(raw, modelKey);
+    fileStatCache.set(transcriptPath, {
+      mtimeMs: stat.mtimeMs,
+      result,
+    });
+    return result;
+  } catch (err) {
+    return { connected: false, error: err.message };
+  }
 }
 
 // ==================== 5. SIDECAR APP & ROUTES ====================
@@ -881,42 +1594,25 @@ app.api('/styles.css', () => new Response(readLocal('styles.css'), { contentType
 app.api('/api/stats', (query) => {
   const convId = query?.conversationId;
   const modelKey = query?.model || 'gemini-4-neon';
-  const transcriptPath = findTranscriptFile(convId);
-
-  if (!transcriptPath || !existsSync(transcriptPath)) {
-    return {
-      connected: false,
-      message: '未找到会话日志数据',
-      summary: null,
-      trends: [],
-      files: [],
-      commands: [],
-      turns: [],
-    };
-  }
-
-  try {
-    const stat = statSync(transcriptPath);
-    const cached = fileStatCache.get(transcriptPath);
-    if (cached && cached.mtimeMs === stat.mtimeMs && cached.result) {
-      if (cached.result.summary?.cost?.modelKey !== modelKey) {
-        const sum = cached.result.summary;
-        sum.cost = calculateCost(sum.totalInput, sum.totalCache, sum.totalOutput, modelKey);
-      }
-      return cached.result;
-    }
-
-    const raw = readFileSync(transcriptPath, 'utf8');
-    const result = parseTranscriptData(raw, modelKey);
-    fileStatCache.set(transcriptPath, {
-      mtimeMs: stat.mtimeMs,
-      result: result,
-    });
-    return result;
-  } catch (err) {
-    return { connected: false, error: err.message };
-  }
+  return getStatsForConversation(convId, modelKey);
 }, 'GET');
+
+// --- Floating Token Capsule APIs ---
+app.api('/api/capsule/settings', () => {
+  return { ...loadCapsuleSettings(), cdpConnected: !!getDevToolsPort() };
+}, 'GET');
+
+app.api('/api/capsule/save', async (body) => {
+  const cur = loadCapsuleSettings();
+  const next = {
+    enabled: body?.enabled !== undefined ? !!body.enabled : cur.enabled,
+    modelKey: typeof body?.modelKey === 'string' && PRICING_PROFILES[body.modelKey] ? body.modelKey : cur.modelKey,
+    resetSeq: body?.resetPos ? (cur.resetSeq || 0) + 1 : (cur.resetSeq || 0),
+  };
+  saveCapsuleSettings(next);
+  await runCdpInjectionLoop();
+  return { ok: true, settings: next };
+}, 'POST');
 
 // --- UI zh-CN APIs ---
 app.api('/api/zh/state', () => {

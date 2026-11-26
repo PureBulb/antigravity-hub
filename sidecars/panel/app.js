@@ -48,7 +48,7 @@ function switchApp(appName) {
   appViews.forEach((v) => v.classList.toggle('active', v.id === `view-${appName}`));
   localStorage.setItem('ag_hub_last_app', appName);
 
-  if (appName === 'token') fetchTokenStats();
+  if (appName === 'token') { fetchTokenStats(); fetchCapsuleSettings(); }
   else if (appName === 'zh') fetchZhState();
   else if (appName === 'wallpaper') fetchWpSettings();
   else if (appName === 'bili') checkBiliStatus();
@@ -88,6 +88,40 @@ window.addEventListener('resize', () => {
 document.getElementById('model-select')?.addEventListener('change', (e) => {
   currentModel = e.target.value;
   fetchTokenStats();
+  apiFetch('/api/capsule/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ modelKey: currentModel }),
+  }).catch(() => {});
+});
+
+async function fetchCapsuleSettings() {
+  try {
+    const res = await apiFetch('/api/capsule/settings');
+    const data = await res.json();
+    const toggle = document.getElementById('capsule-toggle');
+    if (toggle) toggle.checked = data.enabled !== false;
+    if (data.modelKey && document.getElementById('model-select')) {
+      currentModel = data.modelKey;
+      document.getElementById('model-select').value = data.modelKey;
+    }
+  } catch (_) {}
+}
+
+document.getElementById('capsule-toggle')?.addEventListener('change', async (e) => {
+  await apiFetch('/api/capsule/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: e.target.checked }),
+  });
+});
+
+document.getElementById('btn-capsule-reset')?.addEventListener('click', async () => {
+  await apiFetch('/api/capsule/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ resetPos: true }),
+  });
 });
 
 async function fetchTokenStats() {
