@@ -6,7 +6,8 @@
 
 ## ✨ 核心功能模块
 
-1. **📊 Token 监控**
+1. **📊 Token 监控 & 对话框底部悬浮胶囊**
+   - 内置 `PreInvocation` Hook（`scripts/token_tracker.mjs`）与 `rules/AGENTS.md`，每次回复底部自动生成 Generative UI 极简悬浮胶囊，展示当轮/累计 Token 消耗、生成速度、缓存命中率、上下文占比及费用估算。
    - 实时读取当前会话 `transcript.jsonl`，精准绑定 `conversationId` 防止多会话数据闪烁。
    - 概览卡片、上下文趋势折线图（带坐标刻度与悬停 Tooltip）、文件读取排行、命令统计及本地时区逐轮明细。
    - 支持 Gemini 等模型计费估算。
